@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FlomoAuthError } from '../src/errors.js';
 import type { FlomoClient } from '../src/flomo/client.js';
 import { FLOMO_TZ, getTz } from '../src/flomo/client.js';
 import {
@@ -172,6 +173,27 @@ describe('syncMemoCache 分页续传', () => {
     expect(cache.latest_slug).toBe('m399');
     expect(cache.complete).toBe(false);
     expect(isMemoCacheFresh(cache)).toBe(false);
+  });
+
+  it('非强制同步遇到鉴权失败时，若已有本地缓存则回退返回缓存', async () => {
+    const store = new MemoryStore('stale-fallback', {
+      latest_updated_at: 1700000000,
+      latest_slug: 'm1',
+      synced_at: 1000,
+      complete: true,
+      memos: {
+        m1: { slug: 'm1', content: '<p>cached</p>', created_at: '2026-01-01 12:00:00' },
+      },
+    });
+    const client = {
+      apiCall: async () => {
+        throw new FlomoAuthError('expired');
+      },
+    } as unknown as FlomoClient;
+
+    const fallback = await syncMemoCache(client, store, { force: false });
+    expect(Object.keys(fallback.memos)).toEqual(['m1']);
+    await expect(syncMemoCache(client, store, { force: true })).rejects.toBeInstanceOf(FlomoAuthError);
   });
 });
 

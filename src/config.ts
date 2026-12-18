@@ -14,10 +14,71 @@ export type AppConfig = {
 
 export type EnvLike = Record<string, string | undefined>;
 
+function stripBearer(raw: string): string {
+  return raw.trim().replace(/^Bearer\s+/i, "");
+}
+
+function normalizeEpochSec(raw: unknown): number | null {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+type ParsedAuthBlob = {
+  accessToken: string | null;
+  refreshToken: string | null;
+  accessExpiresAt: number | null;
+  refreshExpiresAt: number | null;
+};
+
+function parseAuthBlob(raw: string | undefined): ParsedAuthBlob | null {
+  const text = raw?.trim() ?? "";
+  if (!text.startsWith("{")) return null;
+  try {
+    const obj: unknown = JSON.parse(text);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    const rec = obj as Record<string, unknown>;
+    const accessRaw = typeof rec.access_token === "string" ? stripBearer(rec.access_token) : "";
+    const refreshRaw = typeof rec.refresh_token === "string" ? rec.refresh_token.trim() : "";
+    return {
+      accessToken: accessRaw || null,
+      refreshToken: refreshRaw || null,
+      accessExpiresAt: normalizeEpochSec(rec.access_expires_at ?? rec.access_token_expires_at),
+      refreshExpiresAt: normalizeEpochSec(rec.refresh_expires_at ?? rec.refresh_token_expires_at),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function parseCredentials(
   env: EnvLike,
 ): FlomoCredentials | { error: string } {
-  const accessToken = env.FLOMO_ACCESS_TOKEN?.trim() ?? "";
+  const authBlob = parseAuthBlob(env.FLOMO_AUTH_JSON);
+  const accessBlob = parseAuthBlob(env.FLOMO_ACCESS_TOKEN);
+  const refreshBlob = parseAuthBlob(env.FLOMO_REFRESH_TOKEN);
+
+  const accessToken =
+    (accessBlob ? accessBlob.accessToken : stripBearer(env.FLOMO_ACCESS_TOKEN ?? "")) ||
+    authBlob?.accessToken ||
+    refreshBlob?.accessToken ||
+    "";
+  const refreshToken =
+    (refreshBlob ? refreshBlob.refreshToken : env.FLOMO_REFRESH_TOKEN?.trim()) ||
+    authBlob?.refreshToken ||
+    accessBlob?.refreshToken ||
+    "";
+  const accessExpiresAt =
+    authBlob?.accessExpiresAt ??
+    accessBlob?.accessExpiresAt ??
+    refreshBlob?.accessExpiresAt ??
+    null;
+  const refreshExpiresAt =
+    authBlob?.refreshExpiresAt ??
+    accessBlob?.refreshExpiresAt ??
+    refreshBlob?.refreshExpiresAt ??
+    null;
+
   const account = env.FLOMO_ACCOUNT?.trim() ?? "";
   const password = env.FLOMO_PASSWORD ?? "";
   const placeholderAccount = /your_phone_or_email_here/.test(account);
@@ -25,13 +86,16 @@ export function parseCredentials(
   const usablePassword = Boolean(
     account && password && !placeholderAccount && !placeholderPassword,
   );
-  if (!accessToken && !usablePassword) {
+  if (!accessToken && !refreshToken && !usablePassword) {
     return {
-      error: "需要 FLOMO_ACCESS_TOKEN，或 FLOMO_ACCOUNT + FLOMO_PASSWORD。",
+      error: "需要 FLOMO_ACCESS_TOKEN / FLOMO_REFRESH_TOKEN，或 FLOMO_ACCOUNT + FLOMO_PASSWORD。",
     };
   }
   return {
     accessToken: accessToken || null,
+    refreshToken: refreshToken || null,
+    accessExpiresAt,
+    refreshExpiresAt,
     account: usablePassword ? account : null,
     password: usablePassword ? password : null,
   };

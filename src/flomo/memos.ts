@@ -187,18 +187,41 @@ export function isSubrequestLimitError(error: unknown): boolean {
   return /too many subrequests/i.test(message);
 }
 
+export function hasCachedMemos(cache: MemoCache): boolean {
+  return Object.keys(cache.memos).length > 0;
+}
+
 export async function syncMemoCache(
   client: FlomoClient,
   store: Store,
   { force = false, maxPages = SYNC_PAGES_PER_TURN }: { force?: boolean; maxPages?: number } = {},
 ): Promise<MemoCache> {
-  const existing = syncInflight.get(store.syncScope);
-  if (existing) return existing;
-  const pending = syncMemoCacheTurn(client, store, { force, maxPages }).finally(() => {
-    syncInflight.delete(store.syncScope);
-  });
-  syncInflight.set(store.syncScope, pending);
-  return pending;
+  if (!force) {
+    const snapshot = await store.loadMemos();
+    if (isMemoCacheFresh(snapshot)) return snapshot;
+  }
+
+  let pending = syncInflight.get(store.syncScope);
+  if (!pending) {
+    pending = syncMemoCacheTurn(client, store, { force, maxPages }).finally(() => {
+      syncInflight.delete(store.syncScope);
+    });
+    syncInflight.set(store.syncScope, pending);
+  }
+
+  try {
+    return await pending;
+  } catch (error) {
+    if (!force) {
+      const fallback = await store.loadMemos();
+      if (hasCachedMemos(fallback)) {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`flomo 增量同步失败，回退使用本地缓存（${Object.keys(fallback.memos).length} 条）：${message}\n`);
+        return fallback;
+      }
+    }
+    throw error;
+  }
 }
 
 async function syncMemoCacheTurn(

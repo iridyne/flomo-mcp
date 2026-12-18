@@ -18,6 +18,9 @@ export type FlomoFile = {
 
 export type TokenRecord = {
   access_token: string;
+  refresh_token?: string | null;
+  access_expires_at?: number | null;
+  refresh_expires_at?: number | null;
   user: {
     id: string | null;
     name: string | null;
@@ -41,6 +44,9 @@ export type MemoCache = {
 
 export type FlomoCredentials = {
   accessToken: string | null;
+  refreshToken?: string | null;
+  accessExpiresAt?: number | null;
+  refreshExpiresAt?: number | null;
   account: string | null;
   password: string | null;
 };

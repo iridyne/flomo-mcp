@@ -1,8 +1,8 @@
 {
-  "name": "@dulk-dev/flomo-mcp",
-  "version": "0.1.0",
+  "name": "@iridyne/flomo-mcp",
+  "version": "0.2.0",
   "private": false,
-  "description": "个人 flomo stdio MCP",
+  "description": "个人 flomo 本地 stdio MCP（支持 v2 refresh_token 自动续期与离线缓存兜底）",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -11,14 +11,15 @@
   "files": [
     "dist",
     "README.md",
-    ".env.example"
+    ".env.example",
+    "LICENSE"
   ],
   "publishConfig": {
     "access": "public"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dulk-dev/flomo-mcp.git"
+    "url": "git+https://github.com/iridyne/flomo-mcp.git"
   },
   "engines": {
     "node": ">=22.23.4"

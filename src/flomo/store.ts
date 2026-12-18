@@ -33,14 +33,26 @@ export function parseTokenRecord(raw: string): TokenRecord | null {
     const data: unknown = JSON.parse(raw);
     if (!data || typeof data !== "object") return null;
     const rec = data as Record<string, unknown>;
-    if (typeof rec.access_token !== "string" || rec.access_token.length === 0)
-      return null;
+    const accessToken = typeof rec.access_token === "string" ? rec.access_token : "";
+    const refreshToken = typeof rec.refresh_token === "string" && rec.refresh_token.length > 0
+      ? rec.refresh_token
+      : null;
+    if (accessToken.length === 0 && !refreshToken) return null;
+    const accessExpiresAt = typeof rec.access_expires_at === "number" && Number.isFinite(rec.access_expires_at)
+      ? rec.access_expires_at
+      : null;
+    const refreshExpiresAt = typeof rec.refresh_expires_at === "number" && Number.isFinite(rec.refresh_expires_at)
+      ? rec.refresh_expires_at
+      : null;
     const userRaw =
       rec.user && typeof rec.user === "object"
         ? (rec.user as Record<string, unknown>)
         : {};
     return {
-      access_token: rec.access_token,
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      access_expires_at: accessExpiresAt,
+      refresh_expires_at: refreshExpiresAt,
       user: {
         id: userRaw.id == null ? null : String(userRaw.id),
         name: userRaw.name == null ? null : String(userRaw.name),

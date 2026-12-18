@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DATA_DIR,
   loadConfig,
+  parseCredentials,
   parseSyncIntervalMs,
   resolveDataDir,
 } from '../src/config.js';
@@ -62,5 +63,34 @@ describe('loadConfig', () => {
       throw new Error(`exit ${code}`);
     });
     expect(() => loadConfig({})).toThrow('exit 1');
+  });
+
+  it('支持 FLOMO_AUTH_JSON / FLOMO_REFRESH_TOKEN 和 Bearer 前缀剥离', () => {
+    const authParsed = parseCredentials({
+      FLOMO_AUTH_JSON: JSON.stringify({
+        access_token: 'Bearer jwt.a.b',
+        refresh_token: 'rt-xyz',
+        access_expires_at: 1797558971000,
+        refresh_expires_at: 1800000000,
+      }),
+    });
+    expect(authParsed).toEqual({
+      accessToken: 'jwt.a.b',
+      refreshToken: 'rt-xyz',
+      accessExpiresAt: 1797558971,
+      refreshExpiresAt: 1800000000,
+      account: null,
+      password: null,
+    });
+
+    const rtOnly = parseCredentials({ FLOMO_REFRESH_TOKEN: 'rt-only' });
+    expect(rtOnly).toEqual({
+      accessToken: null,
+      refreshToken: 'rt-only',
+      accessExpiresAt: null,
+      refreshExpiresAt: null,
+      account: null,
+      password: null,
+    });
   });
 });

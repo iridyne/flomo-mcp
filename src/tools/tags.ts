@@ -24,7 +24,7 @@ export function registerTags(server: McpServer, ctx: ToolContext): void {
         throw new FlomoArgumentError(`sort 只能是 count 或 name（got "${String(args.sort)}"）`);
       }
       const cache = await syncMemoCache(ctx.client, ctx.store);
-      const officialTags = await fetchAllTags(ctx.client);
+      const officialTags = await fetchAllTags(ctx.client).catch(() => []);
       const meta = new Map(officialTags.map((t) => [String(t.name || ''), t]));
       const counts = new Map<string, number>();
       const lastUsed = new Map<string, string>();

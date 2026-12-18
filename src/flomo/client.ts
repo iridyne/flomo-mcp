@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { FlomoApiError, FlomoAuthError, FlomoEmptyError, FlomoTimeoutError } from '../errors.js';
-import { API_V1, v1, type FlomoCredentials, type TokenRecord } from './types.js';
+import { API_V1, v1, v2, type FlomoCredentials, type TokenRecord } from './types.js';
 import type { Store } from './store.js';
 
 const SIGN_SALT = 'dbbc3dd73364b4084c3a69346e0ce2b2';
+const ACCESS_REFRESH_BUFFER_SEC = 30;
 
 export type ApiParamValue = string | number | boolean | Array<string | number>;
 export type ApiParams = Record<string, ApiParamValue | undefined>;
@@ -73,6 +74,8 @@ export type InsightStream = {
 export class FlomoClient {
   /** Avoid a store read on every apiCall during a multi-page sync. */
   private memoryToken: string | null = null;
+  private memoryAccessExpiresAt: number | null = null;
+  private refreshInflight: Promise<string> | null = null;
 
   constructor(
     private readonly store: Store,
@@ -83,7 +86,7 @@ export class FlomoClient {
     const cached = await this.store.loadToken();
     const token = cached?.access_token;
     if (!token) return;
-    await this.store.saveToken(tokenRecord(token, user));
+    await this.store.saveToken(tokenRecord(token, user, cached));
   }
 
   async apiCall(
@@ -106,26 +109,200 @@ export class FlomoClient {
     } catch (error) {
       if (!(error instanceof FlomoAuthError)) throw error;
       this.memoryToken = null;
-      await this.store.clearToken();
-      if (!this.credentials.account || !this.credentials.password) throw error;
-      const next = await this.loginByEmail();
+      this.memoryAccessExpiresAt = null;
+      const next = await this.recoverToken(token, error);
       return await fn(next);
     }
   }
 
-  private async ensureToken(): Promise<string> {
-    if (this.memoryToken) return this.memoryToken;
+  private async recoverToken(failedToken: string, authError: FlomoAuthError): Promise<string> {
     const cached = await this.store.loadToken();
+    const refreshCandidates = uniqueStrings([
+      cached?.refresh_token ?? null,
+      this.credentials.refreshToken ?? null,
+    ]);
+
+    for (const refreshTok of refreshCandidates) {
+      try {
+        return await this.refreshAccessToken(refreshTok);
+      } catch (err) {
+        if (!(err instanceof FlomoAuthError)) throw err;
+      }
+    }
+
+    if (
+      this.credentials.accessToken &&
+      this.credentials.accessToken !== failedToken &&
+      !isExpiringSoon(this.credentials.accessToken, this.credentials.accessExpiresAt ?? null)
+    ) {
+      const record = tokenRecord(this.credentials.accessToken, {}, {
+        refresh_token: refreshCandidates[0] ?? null,
+        access_expires_at: this.credentials.accessExpiresAt ?? decodeJwtExp(this.credentials.accessToken),
+        refresh_expires_at: this.credentials.refreshExpiresAt ?? cached?.refresh_expires_at ?? null,
+        user: cached?.user,
+      });
+      await this.store.saveToken(record);
+      this.memoryToken = record.access_token;
+      this.memoryAccessExpiresAt = record.access_expires_at ?? null;
+      return record.access_token;
+    }
+
+    await this.store.clearToken();
+    if (this.credentials.account && this.credentials.password) {
+      return await this.loginByEmail();
+    }
+    if (refreshCandidates.length > 0) {
+      throw new FlomoAuthError('flomo 登录态已失效且 refresh_token 刷新失败，请重新从已登录网页复制 flomo_auth / refresh_token');
+    }
+    throw authError;
+  }
+
+  private async ensureToken(): Promise<string> {
+    const cached = await this.store.loadToken();
+    const refreshTok = cached?.refresh_token || this.credentials.refreshToken || null;
+
+    if (this.memoryToken) {
+      if (!refreshTok || !isExpiringSoon(this.memoryToken, this.memoryAccessExpiresAt)) {
+        return this.memoryToken;
+      }
+      this.memoryToken = null;
+      this.memoryAccessExpiresAt = null;
+    }
+
     if (cached?.access_token) {
-      this.memoryToken = cached.access_token;
-      return this.memoryToken;
+      const cachedExp = cached.access_expires_at ?? decodeJwtExp(cached.access_token);
+      if (!refreshTok || !isExpiringSoon(cached.access_token, cachedExp)) {
+        if (this.credentials.refreshToken && !cached.refresh_token) {
+          await this.store.saveToken(tokenRecord(cached.access_token, {}, {
+            ...cached,
+            refresh_token: this.credentials.refreshToken,
+            access_expires_at: cachedExp,
+            refresh_expires_at: this.credentials.refreshExpiresAt ?? cached.refresh_expires_at ?? null,
+          }));
+        }
+        this.memoryToken = cached.access_token;
+        this.memoryAccessExpiresAt = cachedExp;
+        return this.memoryToken;
+      }
     }
+
     if (this.credentials.accessToken) {
-      await this.store.saveToken(tokenRecord(this.credentials.accessToken, {}));
-      this.memoryToken = this.credentials.accessToken;
-      return this.memoryToken;
+      const envExp = this.credentials.accessExpiresAt ?? decodeJwtExp(this.credentials.accessToken);
+      if (!refreshTok || !isExpiringSoon(this.credentials.accessToken, envExp)) {
+        const record = tokenRecord(this.credentials.accessToken, {}, {
+          refresh_token: refreshTok,
+          access_expires_at: envExp,
+          refresh_expires_at: this.credentials.refreshExpiresAt ?? cached?.refresh_expires_at ?? null,
+          user: cached?.user,
+        });
+        await this.store.saveToken(record);
+        this.memoryToken = record.access_token;
+        this.memoryAccessExpiresAt = record.access_expires_at ?? null;
+        return this.memoryToken;
+      }
     }
+
+    const refreshCandidates = uniqueStrings([
+      cached?.refresh_token ?? null,
+      this.credentials.refreshToken ?? null,
+    ]);
+    for (const candidate of refreshCandidates) {
+      try {
+        return await this.refreshAccessToken(candidate);
+      } catch (err) {
+        if (!(err instanceof FlomoAuthError)) throw err;
+      }
+    }
+
+    if (refreshCandidates.length > 0) {
+      await this.store.clearToken();
+      if (this.credentials.account && this.credentials.password) {
+        return await this.loginByEmail();
+      }
+      throw new FlomoAuthError('flomo 登录态已失效且 refresh_token 刷新失败，请重新从已登录网页复制 flomo_auth / refresh_token');
+    }
+
     return this.loginByEmail();
+  }
+
+  async refreshAccessToken(refreshToken: string): Promise<string> {
+    if (this.refreshInflight) return this.refreshInflight;
+    const pending = this.performRefresh(refreshToken).finally(() => {
+      this.refreshInflight = null;
+    });
+    this.refreshInflight = pending;
+    return pending;
+  }
+
+  private async performRefresh(refreshToken: string): Promise<string> {
+    const cached = await this.store.loadToken();
+    const params = prepareParams({ refresh_token: refreshToken });
+    let resp: Response;
+    try {
+      resp = await fetch(v2('/auth/refresh'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new FlomoApiError(`刷新 token 请求失败: ${message}`);
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      throw new FlomoAuthError(`refresh_token 已失效（HTTP ${resp.status}）`);
+    }
+    let body: unknown;
+    try {
+      body = await resp.json();
+    } catch {
+      throw new FlomoApiError(`刷新 token 接口返回非 JSON（HTTP ${resp.status}）`);
+    }
+    const envelope = asEnvelope(body);
+    if (!resp.ok && envelope?.code !== -10 && envelope?.code !== -11) {
+      throw new FlomoApiError(`刷新 token 接口 HTTP ${resp.status}: ${envelope?.message || ''}`);
+    }
+    if (!envelope || typeof envelope.code !== 'number') {
+      throw new FlomoApiError('刷新 token 响应缺少 code 字段，接口可能已改版');
+    }
+    if (envelope.code !== 0) {
+      const message = envelope.message || `refresh error code ${envelope.code}`;
+      if (envelope.code === -10 || envelope.code === -11 || isAuthMessage(message)) {
+        throw new FlomoAuthError(`refresh_token 已失效：${message}`);
+      }
+      throw new FlomoApiError(`刷新 token 失败：${message}`);
+    }
+    const data = envelope.data && typeof envelope.data === 'object'
+      ? envelope.data as Record<string, unknown>
+      : null;
+    const auth = data?.auth && typeof data.auth === 'object'
+      ? data.auth as Record<string, unknown>
+      : data;
+    const nextAccess = auth && typeof auth.access_token === 'string' ? auth.access_token : '';
+    if (!nextAccess) {
+      throw new FlomoApiError('刷新 token 成功但响应里缺少 access_token，接口可能已改版');
+    }
+    const nextRefresh = auth && typeof auth.refresh_token === 'string' && auth.refresh_token
+      ? auth.refresh_token
+      : refreshToken;
+    const nextAccessExp =
+      normalizeEpoch(auth?.access_expires_at ?? auth?.access_token_expires_at) ??
+      decodeJwtExp(nextAccess);
+    const nextRefreshExp =
+      normalizeEpoch(auth?.refresh_expires_at ?? auth?.refresh_token_expires_at) ??
+      cached?.refresh_expires_at ??
+      this.credentials.refreshExpiresAt ??
+      null;
+
+    const record = tokenRecord(nextAccess, {}, {
+      refresh_token: nextRefresh,
+      access_expires_at: nextAccessExp,
+      refresh_expires_at: nextRefreshExp,
+      user: cached?.user,
+    });
+    await this.store.saveToken(record);
+    this.memoryToken = nextAccess;
+    this.memoryAccessExpiresAt = nextAccessExp;
+    return nextAccess;
   }
 
   private async loginByEmail(): Promise<string> {
@@ -166,8 +343,13 @@ export class FlomoClient {
       : null;
     const token = data && typeof data.access_token === 'string' ? data.access_token : '';
     if (!token) throw new FlomoApiError('登录成功但响应里没有 access_token，接口可能已改版');
-    await this.store.saveToken(tokenRecord(token, data ?? {}));
+    await this.store.saveToken(tokenRecord(token, data ?? {}, {
+      refresh_token: data && typeof data.refresh_token === 'string' ? data.refresh_token : null,
+      access_expires_at: normalizeEpoch(data?.access_expires_at ?? data?.access_token_expires_at) ?? decodeJwtExp(token),
+      refresh_expires_at: normalizeEpoch(data?.refresh_expires_at ?? data?.refresh_token_expires_at),
+    }));
     this.memoryToken = token;
+    this.memoryAccessExpiresAt = normalizeEpoch(data?.access_expires_at ?? data?.access_token_expires_at) ?? decodeJwtExp(token);
     return token;
   }
 
@@ -207,8 +389,13 @@ export class FlomoClient {
       throw new FlomoApiError(`flomo API 返回非 JSON（HTTP ${resp.status}，${m} ${url}）`);
     }
     const envelope = asEnvelope(body);
+    if (envelope && (envelope.code === -10 || envelope.code === -11)) {
+      throw new FlomoAuthError(envelope.message || `flomo API 登录态失效（code ${envelope.code}）`);
+    }
     if (!resp.ok) {
-      throw new FlomoApiError(`flomo API HTTP ${resp.status}: ${envelope?.message || ''}`);
+      const message = envelope?.message || '';
+      if (isAuthMessage(message)) throw new FlomoAuthError(message);
+      throw new FlomoApiError(`flomo API HTTP ${resp.status}: ${message}`);
     }
     if (!envelope || typeof envelope.code !== 'number') {
       throw new FlomoApiError('flomo API 响应缺少 code 字段，接口可能已改版');
@@ -256,7 +443,9 @@ export class FlomoClient {
       const body = await resp.json().catch(() => null);
       const envelope = asEnvelope(body);
       const message = envelope?.message || `HTTP ${resp.status}（content-type: ${ct}）`;
-      if (isAuthMessage(message)) throw new FlomoAuthError(message);
+      if (envelope?.code === -10 || envelope?.code === -11 || isAuthMessage(message)) {
+        throw new FlomoAuthError(message);
+      }
       throw new FlomoApiError(`AI 洞察未返回流式响应：${message}`);
     }
     const out: InsightStream = { chatId: '', content: '', think: '', referenceSlugs: [] };
@@ -311,13 +500,55 @@ export class FlomoClient {
   }
 }
 
-function tokenRecord(accessToken: string, user: Record<string, unknown>): TokenRecord {
+function normalizeEpoch(raw: unknown): number | null {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+export function decodeJwtExp(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+    return normalizeEpoch(payload.exp);
+  } catch {
+    return null;
+  }
+}
+
+function isExpiringSoon(token: string, explicitExp: number | null, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  const exp = explicitExp ?? decodeJwtExp(token);
+  return exp != null && nowSec >= exp - ACCESS_REFRESH_BUFFER_SEC;
+}
+
+function uniqueStrings(items: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const val = item?.trim();
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+  }
+  return out;
+}
+
+function tokenRecord(
+  accessToken: string,
+  user: Record<string, unknown>,
+  prev?: Partial<TokenRecord> | null,
+): TokenRecord {
+  const prevUser = prev?.user;
   return {
     access_token: accessToken,
+    refresh_token: prev?.refresh_token ?? null,
+    access_expires_at: prev?.access_expires_at ?? decodeJwtExp(accessToken),
+    refresh_expires_at: prev?.refresh_expires_at ?? null,
     user: {
-      id: user.id == null ? null : String(user.id),
-      name: user.name == null ? null : String(user.name),
-      email: user.email == null ? null : String(user.email),
+      id: user.id == null ? (prevUser?.id ?? null) : String(user.id),
+      name: user.name == null ? (prevUser?.name ?? null) : String(user.name),
+      email: user.email == null ? (prevUser?.email ?? null) : String(user.email),
     },
     saved_at: new Date().toISOString(),
   };
