@@ -1,8 +1,29 @@
 # iridyne/flomo-mcp
 
-本机 `stdio` MCP Server，面向个人 flomo（浮墨笔记）账户提供**全库本地增量缓存、v2 `refresh_token` 自动续期、离线缓存降级读取**以及 22 个完整读写/检索/标签/洞察工具，不依赖官方 PRO/MAX OAuth，也不需要安装 flomo 桌面客户端。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >= 22.23.4](https://img.shields.io/badge/Node.js-%E2%89%A522.23.4-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![MCP Tools: 22](https://img.shields.io/badge/MCP_Tools-22-6e40c9)](https://modelcontextprotocol.io/)
+[![Release](https://img.shields.io/github/v/release/iridyne/flomo-mcp?label=release)](https://github.com/iridyne/flomo-mcp/releases)
 
+**浮墨笔记（flomo）本地 `stdio` MCP Server** — 支持 **v2 `refresh_token` 30 天滑动自动续期**、**全库本地持久化增量缓存（`memos.json`）** 与 **离线/过期缓存降级读取**，共 22 个完整读写、检索、标签与 AI 洞察工具。无需安装 flomo 桌面客户端，无需 PRO/MAX 会员。
+
+> *Local `stdio` MCP Server for flomo (浮墨笔记) with v2 `refresh_token` 30-day sliding auto-renewal, persistent incremental cache (`memos.json`), and offline fallback — 22 tools, no desktop app or PRO/MAX subscription required.*
+>
 > **上游致谢**：本项目基于 [dulk-dev/flomo-mcp](https://github.com/dulk-dev/flomo-mcp)（MIT License，Copyright (c) 2026 Chaochun）二次开发与维护，完整保留上游 MIT 协议与版权声明。
+
+---
+
+## 为什么做这个分支？
+
+2026 年 12 月 16 日（Web `5.26.122`），flomo 升级了鉴权体系：旧版 `/api/v1/user/login_by_email` 停用、新版账密登录要求图形验证码，且网页 `me.access_token` 缩短为 **30 分钟短效 JWT**。导致依赖账密直登或单一 `access_token` 的老牌开源工具频繁 401 失效。
+
+| 维度 | 传统 Webhook MCP | 老版 Web API / 账密 MCP | 官方远程 MCP | **iridyne/flomo-mcp** |
+| :--- | :---: | :---: | :---: | :---: |
+| 读取/全库搜索笔记 | ❌ 仅写入 | ✅ | ✅ | ✅（本地增量缓存，毫秒检索） |
+| 适配 2026-12 v2 鉴权 | — | ❌ 30 分钟过期 / 账密被验证码拦截 | ✅ | ✅（`refresh_token` 30 天滑动续期） |
+| 离线/Token 过期仍可读历史 | ❌ | ❌ 直接报错 | ❌ | ✅（自动降级读本地 `memos.json`） |
+| 无需安装桌面客户端 | ✅ | ✅ | ✅ | ✅（跨平台 macOS / Win / Linux） |
+| 免费账户可用 | ❌ 需 PRO | ✅ | ❌ 需 PRO/MAX | ✅ |
 
 ---
 

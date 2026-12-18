@@ -21,6 +21,21 @@
     "type": "git",
     "url": "git+https://github.com/iridyne/flomo-mcp.git"
   },
+  "keywords": [
+    "flomo",
+    "flomo-mcp",
+    "浮墨笔记",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "claude",
+    "claude-code",
+    "cursor",
+    "antigravity",
+    "codex",
+    "pkm",
+    "notes"
+  ],
   "engines": {
     "node": ">=22.23.4"
   },
